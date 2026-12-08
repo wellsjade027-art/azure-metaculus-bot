@@ -2,8 +2,8 @@ name: Forecast on Metaculus Cup
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "0 0 */2 * *" # runs at midnight every 2 days
+  # Disabled scheduled runs: bots are not prize-eligible in Metaculus Cup.
+  # Keep manual dispatch only to save Gemini API quota for FutureEval.
 
 # Add concurrency group to prevent parallel runs
 concurrency:
