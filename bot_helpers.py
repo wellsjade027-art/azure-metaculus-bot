@@ -72,6 +72,7 @@ def check_environment(strict: bool = True) -> None:
     has_llm_key = any(
         _is_real_env(k)
         for k in (
+            "DASHSCOPE_API_KEY",
             "GEMINI_API_KEY",
             "OPENROUTER_API_KEY",
             "OPENAI_API_KEY",
@@ -80,8 +81,8 @@ def check_environment(strict: bool = True) -> None:
     )
     if not has_llm_key:
         problems.append(
-            "No LLM key set. Set GEMINI_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY or "
-            "ANTHROPIC_API_KEY (free OpenRouter credits: "
+            "No LLM key set. Set DASHSCOPE_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, "
+            "OPENAI_API_KEY or ANTHROPIC_API_KEY (free OpenRouter credits: "
             "https://forms.gle/aQdYMq9Pisrf1v7d8). The Metaculus LLM proxy that "
             "the bot used to fall back to is no longer available."
         )

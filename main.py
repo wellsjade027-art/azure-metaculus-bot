@@ -709,9 +709,9 @@ if __name__ == "__main__":
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # Configure the bot. Automatically use Google Gemini + free Keenable web
-    # search when GEMINI_API_KEY is provided, with a shared rate limiter to stay
-    # safely under the Gemini Free Tier 15 RPM limit.
+    # Configure the bot. Prefer Alibaba Cloud Bailian (DASHSCOPE_API_KEY) with
+    # automatic free-tier model failover + free Keenable web search; fall back
+    # to Google Gemini when only GEMINI_API_KEY is set.
     class RateLimitedLlm(GeneralLlm):
         _shared_limiter = RefreshingBucketRateLimiter(capacity=1, refresh_rate=0.18)
 
@@ -719,9 +719,106 @@ if __name__ == "__main__":
             await self._shared_limiter.wait_till_able_to_acquire_resources(1)
             return await super().invoke(prompt)
 
+    class FallbackDashScopeLlm(GeneralLlm):
+        _shared_limiter = RefreshingBucketRateLimiter(capacity=2, refresh_rate=0.5)
+
+        def __init__(
+            self,
+            models: list[str],
+            api_key: str,
+            api_base: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            **kwargs,
+        ):
+            self._fallback_models = list(models)
+            self._active_idx = 0
+            self._api_key = api_key
+            self._api_base = api_base
+            self._extra_kwargs = kwargs
+            super().__init__(
+                model=f"openai/{models[0]}",
+                api_key=api_key,
+                api_base=api_base,
+                **kwargs,
+            )
+
+        async def invoke(self, prompt: str) -> str:
+            await self._shared_limiter.wait_till_able_to_acquire_resources(1)
+            last_err: Exception | None = None
+            for idx in range(self._active_idx, len(self._fallback_models)):
+                m = self._fallback_models[idx]
+                try:
+                    if idx == 0:
+                        res = await super().invoke(prompt)
+                    else:
+                        candidate = GeneralLlm(
+                            model=f"openai/{m}",
+                            api_key=self._api_key,
+                            api_base=self._api_base,
+                            **self._extra_kwargs,
+                        )
+                        res = await candidate.invoke(prompt)
+                    self._active_idx = idx
+                    return res
+                except Exception as e:
+                    last_err = e
+                    logger.warning(
+                        f"DashScope model {m} failed ({type(e).__name__}: {e}); trying next fallback..."
+                    )
+            assert last_err is not None
+            raise last_err
+
     custom_llms = None
+    dashscope_key = os.getenv("DASHSCOPE_API_KEY", "").strip()
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if gemini_key and gemini_key not in ("REPLACE_ME", "PASTE_YOUR_GEMINI_API_KEY_HERE"):
+    if dashscope_key and dashscope_key not in ("REPLACE_ME", "your-api-key-here"):
+        dashscope_base = os.getenv(
+            "DASHSCOPE_API_BASE",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        )
+        default_models = [
+            m.strip()
+            for m in os.getenv(
+                "DASHSCOPE_MODELS",
+                "qwen4-max,kimi-k3.1-pro,glm-5.4,deepseek-v4.1-flash-1214",
+            ).split(",")
+            if m.strip()
+        ]
+        parser_models = [
+            m.strip()
+            for m in os.getenv(
+                "DASHSCOPE_PARSER_MODELS",
+                "deepseek-v4.1-flash-1214,qwen4-35b-a3b,glm-5.4",
+            ).split(",")
+            if m.strip()
+        ]
+        custom_llms = {
+            "default": FallbackDashScopeLlm(
+                models=default_models,
+                api_key=dashscope_key,
+                api_base=dashscope_base,
+                temperature=0.3,
+                timeout=90,
+                allowed_tries=2,
+            ),
+            "summarizer": FallbackDashScopeLlm(
+                models=parser_models,
+                api_key=dashscope_key,
+                api_base=dashscope_base,
+                temperature=0.2,
+                timeout=60,
+                allowed_tries=2,
+            ),
+            "researcher": "keenable",
+            "parser": FallbackDashScopeLlm(
+                models=parser_models,
+                api_key=dashscope_key,
+                api_base=dashscope_base,
+                temperature=0.0,
+                timeout=60,
+                allowed_tries=2,
+            ),
+        }
+    elif gemini_key and gemini_key not in ("REPLACE_ME", "PASTE_YOUR_GEMINI_API_KEY_HERE"):
         gemini_model = os.getenv("GEMINI_MODEL", "gemini/gemini-3.5-flash-lite")
         custom_llms = {
             "default": RateLimitedLlm(
